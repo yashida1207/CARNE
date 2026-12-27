@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 import numpy as np
@@ -161,8 +161,12 @@ class ScanConfig:
     background_strength_max: float = 1.8
     background_number_of_points: int = 161
 
-    # Gaussian constraint (None = no constraint)
+    # Common background constraint for single-detector fits
     background_norm_uncertainty: float | None = None
+
+    # Detector-specific constraints for combined fit
+    wc_background_norm_uncertainty: float | None = None
+    ls_background_norm_uncertainty: float | None = None
 
 
 
@@ -248,6 +252,19 @@ class ScanResult2D:
 
 
 @dataclass
+class CombinedScanResult(ScanResult1D):
+    """Result of a combined WC+LS profile likelihood scan."""
+
+    best_fit_background_strength_wc: float = 1.0
+    best_fit_background_strength_ls: float = 1.0
+
+    # Profiled beta values at each signal-strength grid point.
+    profiled_background_strength_wc: FloatArray | None = None
+    profiled_background_strength_ls: FloatArray | None = None
+
+
+
+@dataclass
 class CarneResult:
     """Complete result returned by run()."""
 
@@ -259,7 +276,7 @@ class CarneResult:
 
     wc_scan: ScanResult1D | ScanResult2D | None = None
     ls_scan: ScanResult1D | ScanResult2D | None = None
-    combined_scan: ScanResult1D | None = None
+    combined_scan: CombinedScanResult | None = None
 
 
 
@@ -1010,76 +1027,139 @@ def scan_combined_likelihood(
     ls_spectra: DetectorSpectra,
     ls_observed_counts: FloatArray,
     config: ScanConfig,
-) -> ScanResult1D:
-    """Perform a combined WC+LS signal-strength scan."""
-    signal_strength = np.linspace(
-        config.signal_strength_min,
-        config.signal_strength_max,
-        config.number_of_points,
-    )
+) -> CombinedScanResult:
+    """Perform a combined WC+LS likelihood scan.
 
-    wc_bin_widths = np.diff(
-        wc_spectra.energy
-    )
-    ls_bin_widths = np.diff(
-        ls_spectra.energy
-    )
+    Signal strength mu is shared by WC and LS.
+    Background strengths are independently profiled.
+    """
 
-    wc_signal_counts = (
-        wc_spectra.signal.spectrum[:-1]
-        * wc_bin_widths
-    )
-    wc_background_counts = (
-        wc_spectra.total_background.spectrum[:-1]
-        * wc_bin_widths
-    )
+    if config.scan_background:
 
-    ls_signal_counts = (
-        ls_spectra.signal.spectrum[:-1]
-        * ls_bin_widths
-    )
-    ls_background_counts = (
-        ls_spectra.total_background.spectrum[:-1]
-        * ls_bin_widths
-    )
+        # Detector-specific nuisance configurations
+        wc_config = replace(
+            config,
+            background_norm_uncertainty=(
+                config.wc_background_norm_uncertainty
+            ),
+        )
 
-    nll = np.empty_like(signal_strength)
+        ls_config = replace(
+            config,
+            background_norm_uncertainty=(
+                config.ls_background_norm_uncertainty
+            ),
+        )
 
-    for index, strength in enumerate(
-        signal_strength
+        # Calculate individual 2D likelihoods
+        wc_scan = _scan_likelihood_2d(
+            spectra=wc_spectra,
+            observed_counts=wc_observed_counts,
+            config=wc_config,
+        )
+
+        ls_scan = _scan_likelihood_2d(
+            spectra=ls_spectra,
+            observed_counts=ls_observed_counts,
+            config=ls_config,
+        )
+
+        # Find the background minimum for every mu
+        wc_beta_indices = np.argmin(
+            wc_scan.negative_log_likelihood,
+            axis=0,
+        )
+
+        ls_beta_indices = np.argmin(
+            ls_scan.negative_log_likelihood,
+            axis=0,
+        )
+
+        # Profiled beta values as functions of mu
+        profiled_beta_wc = (
+            wc_scan.background_strength[wc_beta_indices]
+        )
+
+        profiled_beta_ls = (
+            ls_scan.background_strength[ls_beta_indices]
+        )
+
+        # Profiled NLL as a function of mu
+        wc_profile_nll = np.min(
+            wc_scan.negative_log_likelihood,
+            axis=0,
+        )
+
+        ls_profile_nll = np.min(
+            ls_scan.negative_log_likelihood,
+            axis=0,
+        )
+
+        signal_strength = wc_scan.signal_strength
+
+    else:
+
+        # Background-fixed likelihood
+        wc_scan = _scan_likelihood_1d(
+            spectra=wc_spectra,
+            observed_counts=wc_observed_counts,
+            config=config,
+        )
+
+        ls_scan = _scan_likelihood_1d(
+            spectra=ls_spectra,
+            observed_counts=ls_observed_counts,
+            config=config,
+        )
+
+        wc_profile_nll = wc_scan.negative_log_likelihood
+        ls_profile_nll = ls_scan.negative_log_likelihood
+
+        signal_strength = wc_scan.signal_strength
+
+        # Fixed background strength = 1
+        profiled_beta_wc = np.ones_like(signal_strength)
+        profiled_beta_ls = np.ones_like(signal_strength)
+
+    # Check consistency of signal-strength grids
+    if not np.array_equal(
+        wc_scan.signal_strength,
+        ls_scan.signal_strength,
     ):
-        wc_expected = (
-            strength * wc_signal_counts
-            + wc_background_counts
+        raise ValueError(
+            "WC and LS signal-strength grids must match."
         )
 
-        ls_expected = (
-            strength * ls_signal_counts
-            + ls_background_counts
-        )
+    # Combine independently profiled NLLs
+    combined_nll = (
+        wc_profile_nll
+        + ls_profile_nll
+    )
 
-        nll[index] = (
-            calculate_poisson_nll(
-                observed_counts=wc_observed_counts,
-                expected_counts=wc_expected,
-            )
-            + calculate_poisson_nll(
-                observed_counts=ls_observed_counts,
-                expected_counts=ls_expected,
-            )
-        )
+    best_index = int(np.argmin(combined_nll))
 
-    best_index = int(np.argmin(nll))
-
-    return ScanResult1D(
+    return CombinedScanResult(
         signal_strength=signal_strength,
-        negative_log_likelihood=nll,
+        negative_log_likelihood=combined_nll,
+
         best_fit_signal_strength=float(
             signal_strength[best_index]
         ),
+
         minimum_negative_log_likelihood=float(
-            nll[best_index]
+            combined_nll[best_index]
         ),
+
+        best_fit_background_strength_wc=float(
+            profiled_beta_wc[best_index]
+        ),
+
+        best_fit_background_strength_ls=float(
+            profiled_beta_ls[best_index]
+        ),
+
+        profiled_background_strength_wc=profiled_beta_wc,
+        profiled_background_strength_ls=profiled_beta_ls,
     )
 
 
@@ -1119,7 +1199,7 @@ def run(
 
     wc_scan: ScanResult1D | ScanResult2D | None = None
     ls_scan: ScanResult1D | ScanResult2D | None = None
-    combined_scan: ScanResult1D | None = None
+    combined_scan: CombinedScanResult | None = None
 
     if config.toy.enabled:
         rng = np.random.default_rng(
@@ -1175,32 +1255,14 @@ def run(
         if (
             wc_spectra is not None
             and ls_spectra is not None
-            and not config.scan.scan_background
         ):
-            if wc_toys:
-                wc_observed = wc_toys[0].counts
-            else:
-                wc_observed = (
-                    wc_spectra.total.spectrum[:-1]
-                    * np.diff(wc_spectra.energy)
-                )
 
-            if ls_toys:
-                ls_observed = ls_toys[0].counts
-            else:
-                ls_observed = (
-                    ls_spectra.total.spectrum[:-1]
-                    * np.diff(ls_spectra.energy)
-                )
-
-            combined_scan = (
-                scan_combined_likelihood(
-                    wc_spectra=wc_spectra,
-                    wc_observed_counts=wc_observed,
-                    ls_spectra=ls_spectra,
-                    ls_observed_counts=ls_observed,
-                    config=config.scan,
-                )
+            combined_scan = scan_combined_likelihood(
+                wc_spectra=wc_spectra,
+                wc_observed_counts=wc_observed,
+                ls_spectra=ls_spectra,
+                ls_observed_counts=ls_observed,
+                config=config.scan,
             )
 
     return CarneResult(

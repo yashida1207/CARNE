@@ -1,0 +1,21 @@
+# Local prototype notebooks (not for release)
+/archive/
+
+# Python environments and caches
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+
+# Jupyter
+.ipynb_checkpoints/
+
+# Build artifacts
+/build/
+/dist/
+
+# OS/editor artifacts
+.DS_Store
+.vscode/

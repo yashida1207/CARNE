@@ -1,0 +1,21 @@
+[build-system]
+requires = ["setuptools>=64"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "carne"  # Confirm the distribution name is available before a PyPI release.
+version = "0.1.0b1"
+description = "A Python package for DSNB sensitivity studies"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = [
+    "numpy>=1.24",
+]
+# TODO before publishing: add authors, URLs and license metadata based on LICENSE.
+
+[project.optional-dependencies]
+notebook = ["matplotlib", "jupyterlab"]
+dev = ["pytest", "build", "twine"]
+
+[tool.setuptools.packages.find]
+where = ["src"]

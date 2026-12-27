@@ -10,6 +10,7 @@ from .carne import (
     ScanConfig,
     ScanResult1D,
     ScanResult2D,
+    CombinedScanResult,
     SpectrumComponent,
     ToyConfig,
     ToyDataset,
@@ -28,6 +29,7 @@ __all__ = [
     "ScanConfig",
     "ScanResult1D",
     "ScanResult2D",
+    "CombinedScanResult",
     "SpectrumComponent",
     "ToyConfig",
     "ToyDataset",
@@ -37,6 +39,5 @@ __all__ = [
 ]
 
 
-__version__ = "0.1.0"
-
+__version__ = "0.1.0b1"
 
