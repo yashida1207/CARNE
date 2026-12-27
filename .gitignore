@@ -4,6 +4,7 @@
 # Python environments and caches
 .venv/
 venv/
+.venv-test/
 __pycache__/
 *.py[cod]
 *.egg-info/
